@@ -147,3 +147,20 @@ def test_stats_mdd():
     s = report.stats(rows)
     assert s['n'] == 3 and s['win_rate'] == pytest.approx(2 / 3)
     assert s['mdd_pct'] == pytest.approx(202 / 10100 * 100)
+
+
+def test_transient_api_error_is_quiet_then_alerts_and_recovers(env):
+    hl, db, w, msgs = env
+    run(hl, w, 2)
+    real_meta = hl.meta
+    def broken(dex=''):
+        raise RuntimeError('HL API failed: meta 502')
+    hl.meta = broken
+    run(hl, w, 3)                         # 3分の障害：通知しない
+    assert not any('失敗' in m for m in msgs)
+    run(hl, w, 9)                         # 合計10分を超えたら1回だけ通知
+    assert sum('detect が' in m for m in msgs) == 1
+    hl.meta = real_meta
+    run(hl, w, 1)
+    assert any('detect は復旧' in m for m in msgs)
+    assert db.one("SELECT COUNT(*) AS n FROM meme_events WHERE kind = 'error'")['n'] >= 10
