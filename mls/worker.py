@@ -69,7 +69,8 @@ class Worker:
             self.db.set_state('last_report_day', today)
             self.notify(report.build(self.db, now))
         exp = detector.experiment(self.db, now)
-        if (exp['started_at'] and not exp['open_for_entries'] and not self.db.get_state('final_sent')):
+        ended = exp['main_listings'] >= C.END_LISTINGS or exp['over_time']
+        if C.MODE == 'live' and exp['started_at'] and ended and not self.db.get_state('final_sent'):
             busy = self.db.one("SELECT COUNT(*) AS n FROM meme_positions WHERE status IN ('open', 'scheduled')")['n']
             pending = self.db.one("SELECT COUNT(*) AS n FROM meme_listings WHERE status = 'pending' "
                                   "AND admitted = 1")['n']
