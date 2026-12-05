@@ -22,7 +22,8 @@ class Worker:
     def __init__(self, db, hl, notify=send, clock=now_ms):
         self.db, self.hl, self.notify, self.clock = db, hl, notify, clock
         self.next_at = {}
-        self.last_error_at = 0
+        self.fail_since = {}    # 処理名 -> 失敗が続いている最初の時刻
+        self.alerted = set()    # 通知済みの処理名
 
     def due(self, name: str, interval_s: int, now: int) -> bool:
         if now >= self.next_at.get(name, 0):
@@ -57,6 +58,8 @@ class Worker:
                     fn()
                 except Exception:  # noqa: BLE001 - 1つの処理の失敗で他を止めない
                     self.on_error(name, now)
+                else:
+                    self.on_success(name)
         try:
             self.maybe_report(now)
         except Exception:  # noqa: BLE001
@@ -78,17 +81,26 @@ class Worker:
                 self.db.set_state('final_sent', now)
                 self.notify(report.build_final(self.db))
 
+    def on_success(self, name: str):
+        self.fail_since.pop(name, None)
+        if name in self.alerted:
+            self.alerted.discard(name)
+            self.notify(f'✅ {name} は復旧しました')
+
     def on_error(self, name: str, now: int):
+        """失敗は毎回ログに残すが、Discord へは同じ処理が ERROR_ALERT_MIN 分以上
+        続けて失敗したときに1回だけ知らせる（取引所 API の数十秒の障害で鳴らさない）。"""
         tb = traceback.format_exc()
         print(tb, flush=True)
         try:
             self.db.log('error', f'{name}: {tb[-500:]}', now)
         except Exception:  # noqa: BLE001
             pass
-        if now - self.last_error_at > 30 * 60 * 1000:
-            self.last_error_at = now
-            self.notify(f'⚠️ {name} でエラー：```{tb[-600:]}```')
-
+        since = self.fail_since.setdefault(name, now)
+        if name not in self.alerted and now - since >= C.ERROR_ALERT_MIN * 60_000:
+            self.alerted.add(name)
+            mins = (now - since) / 60_000
+            self.notify(f'⚠️ {name} が {mins:.0f}分続けて失敗しています：```{tb[-600:]}```')
 
 def main():
     w = Worker(DB(C.DATABASE_URL), HLClient())

@@ -39,5 +39,7 @@ FUNDING_INTERVAL_S = int(os.environ.get('MLS_FUNDING_INTERVAL_S', '3600'))
 REPORT_HOUR_UTC = int(os.environ.get('MLS_REPORT_HOUR_UTC', '0'))   # 0 UTC = 9時 JST
 # API 重みの上限は IP あたり 1,200/分。半分以下に抑える。
 WEIGHT_PER_MIN = int(os.environ.get('MLS_WEIGHT_PER_MIN', '500'))
+# 同じ処理がこの分数以上続けて失敗したら Discord に知らせる
+ERROR_ALERT_MIN = int(os.environ.get('MLS_ERROR_ALERT_MIN', '10'))
 # 初取引が確認できないまま検知からこの時間が過ぎたら諦める
 PENDING_GIVEUP_MS = int(os.environ.get('MLS_PENDING_GIVEUP_H', '72')) * HOUR
