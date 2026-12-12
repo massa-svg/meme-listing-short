@@ -76,35 +76,76 @@ CREATE TABLE IF NOT EXISTS meme_events (
 """
 
 
+# 接続が切れた後に同じ文を再送しても安全な文（読み取りと IF [NOT] EXISTS の DDL）
+_SAFE_RETRY = ('SELECT', 'CREATE TABLE IF NOT EXISTS', 'DROP TABLE IF EXISTS')
+
+
 class DB:
+    """Postgres の接続は長く持ち続けるので、DB の再起動やアイドル切断で切れることがある。
+    切れていたら次の文の前に張り直す。送信中に切れた場合は張り直したうえで、
+    読み取りなら1回だけ再送し、書き込みは二重登録を避けるため例外のまま返す
+    （その処理は次の周回でやり直される）。"""
+
     def __init__(self, url: str):
         self.url = url
         if url.startswith(('postgres://', 'postgresql://')):
-            import psycopg
-            from psycopg.rows import dict_row
             self.kind = 'pg'
-            self.conn = psycopg.connect(url, autocommit=True, row_factory=dict_row)
+            self.conn = None
+            self._connect()
         else:
             path = url.split('sqlite:///', 1)[1] if url.startswith('sqlite:///') else url
             self.kind = 'sqlite'
             self.conn = sqlite3.connect(path, isolation_level=None)
             self.conn.row_factory = sqlite3.Row
 
+    def _connect(self):
+        import psycopg
+        from psycopg.rows import dict_row
+        old, self.conn = self.conn, None
+        if old is not None:
+            try:
+                old.close()
+            except Exception:  # noqa: BLE001
+                pass
+        self.conn = psycopg.connect(self.url, autocommit=True, row_factory=dict_row,
+                                    connect_timeout=10, keepalives=1, keepalives_idle=30,
+                                    keepalives_interval=10, keepalives_count=3)
+
+    def _dead(self) -> bool:
+        c = self.conn
+        return c is None or bool(getattr(c, 'closed', False)) or bool(getattr(c, 'broken', False))
+
+    def _run(self, sql: str, params=()):
+        if self.kind != 'pg':
+            return self.conn.execute(sql, params)
+        import psycopg
+        if self._dead():
+            self._connect()
+        try:
+            return self.conn.execute(sql, params)
+        except psycopg.OperationalError:
+            if not self._dead():
+                raise
+            self._connect()
+            if not sql.lstrip().upper().startswith(_SAFE_RETRY):
+                raise
+            return self.conn.execute(sql, params)
+
     def init(self):
         pk = 'BIGSERIAL PRIMARY KEY' if self.kind == 'pg' else 'INTEGER PRIMARY KEY'
         for stmt in SCHEMA.replace('{PK}', pk).split(';'):
             if stmt.strip():
-                self.conn.execute(stmt)
+                self._run(stmt)
 
     def drop_all(self):
         for t in TABLES:
-            self.conn.execute(f'DROP TABLE IF EXISTS {t}')
+            self._run(f'DROP TABLE IF EXISTS {t}')
 
     def _sql(self, sql: str) -> str:
         return sql.replace('?', '%s') if self.kind == 'pg' else sql
 
     def execute(self, sql: str, params=()):
-        return self.conn.execute(self._sql(sql), tuple(params))
+        return self._run(self._sql(sql), tuple(params))
 
     def all(self, sql: str, params=()) -> list:
         return [dict(r) for r in self.execute(sql, params).fetchall()]
